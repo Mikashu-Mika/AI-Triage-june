@@ -14,7 +14,8 @@
     "seed-enterprise": "node src/seedEnterprise.js",
     "eval:triage": "node scripts/evalTriage.js",
     "eval:agent": "node scripts/evalAgentRouter.js",
-    "eval:agent:baseline": "node scripts/evalAgentRouter.js --baseline"
+    "eval:agent:baseline": "node scripts/evalAgentRouter.js --baseline",
+    "eval:rag": "node scripts/evalRagReplies.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.1",
