@@ -2,6 +2,7 @@ import { supabase, getPendingChats, updateTriageResult, getCategories, findSimil
 import { generateTriage, getEmbedding } from './ollama.js';
 import { logTriageAudit } from './triageLogger.js';
 import { checkCompanyQuota } from './quotaService.js';
+import { alertTeam, companyLabel, shortError } from './alertService.js';
 import { waitForInteractiveIdle } from './aiScheduler.js';
 
 /**
@@ -604,6 +605,11 @@ export async function processSingleChat(chatId) {
     console.error(`Error in processSingleChat for ${chatId}:`, err);
     // Mark as failed so the queue doesn't hang; keep the existing summary (an error message is not a chat summary)
     await supabase.from('chats').update({ status: 'failed' }).eq('id', chatId);
+    const { data: owner } = await supabase.from('chats').select('company_id').eq('id', chatId).maybeSingle();
+    alertTeam('triage_failed', 'วิเคราะห์แชตไม่สำเร็จ (สถานะ failed)', [
+      `บริษัท: ${await companyLabel(owner?.company_id)}`, `แชต: ${chatId}`, `สาเหตุ: ${shortError(err)}`,
+      'แชตที่ failed จะไม่ถูกวิเคราะห์ซ้ำอัตโนมัติ ต้องสั่งวิเคราะห์ใหม่จาก BO'
+    ]);
     throw err;
   }
 }

@@ -1,4 +1,5 @@
 import { isJaikaAvailable, isJaikaOnly, jaikaEmbedding, jaikaChat, JAIKA_BACKOFF_MS } from './jaika.js';
+import { alertTeam, shortError } from './alertService.js';
 import dotenv from 'dotenv';
 import http from 'http';
 dotenv.config();
@@ -376,6 +377,10 @@ category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verif
         cfTriageBackoffUntil = cloudflareTriageBackoffUntil(cfErr.cfStatus ?? 0, cfErr.cfBody ?? cfErr.message);
         const until = new Date(cfTriageBackoffUntil + 7 * 3600e3).toISOString().slice(0, 16).replace('T', ' ');
         console.warn(`⚠️ [Cloudflare Triage] ${cfErr.message.slice(0, 200)} -> using local Ollama (${OLLAMA_MODEL_LLM}) until ${until} ICT`);
+        const quotaGone = cfErr.cfStatus === 429 || /4006/.test(String(cfErr.cfBody ?? ''));
+        alertTeam('cloudflare_fallback', quotaGone ? 'โควตา Cloudflare AI หมด สลับไปใช้ Ollama บนเครื่อง (ช้ากว่ามาก)' : 'Cloudflare AI ใช้ไม่ได้ สลับไปใช้ Ollama บนเครื่อง (ช้ากว่ามาก)', [
+          `ใช้ Ollama ไปจนถึง ${until} น.`, `สาเหตุ: ${shortError(cfErr)}`
+        ], { cooldownMin: 60 });
         result = undefined;
       }
     }

@@ -1,4 +1,5 @@
 import { supabase } from './supabase.js';
+import { alertTeam } from './alertService.js';
 
 /**
  * Subscription Package Definitions
@@ -362,11 +363,20 @@ export async function enforceCompanyQuota(req, res, next) {
 
     if (quota.isExceeded) {
       console.warn(`⛔ [Quota Block] Company ${quota.companyName} (${companyId}) exceeded quota (${quota.currentUsage}/${quota.monthlyLimit}). Request blocked.`);
+      alertTeam(`quota_429:${companyId}`, 'บริษัทใช้โควตาครบ แชตใหม่ถูกปฏิเสธ (429)', [
+        `บริษัท: ${quota.companyName}`, `ใช้ไป ${quota.currentUsage?.toLocaleString()} / ${quota.monthlyLimit?.toLocaleString()} แชต (${quota.packageName})`
+      ], { cooldownMin: 360 });
       return res.status(429).json({
         error: 'โควต้าการใช้งานต่อเดือนครบแล้ว (Monthly Chat Quota Exceeded)',
         message: `บริษัท ${quota.companyName} ใช้โควต้าแชตครบกำหนดของแพ็กเกจ ${quota.packageName} (${quota.themeName}) แล้วในรอบเดือนนี้ กรุณาอัปเกรดแพ็กเกจหรือรอรอบบิลถัดไปในวันที่ ${new Date(quota.billingCycle.resetDate).toLocaleDateString('th-TH')}`,
         quota
       });
+    }
+
+    if (quota.monthlyLimit && quota.usagePercent >= 90) {
+      alertTeam(`quota_90:${companyId}`, `บริษัทใช้โควตาไปแล้ว ${quota.usagePercent}%`, [
+        `บริษัท: ${quota.companyName}`, `ใช้ไป ${quota.currentUsage?.toLocaleString()} / ${quota.monthlyLimit?.toLocaleString()} แชต (${quota.packageName})`
+      ], { cooldownMin: 1440 });
     }
 
     // Attach quota status to request object for downstream use

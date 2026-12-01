@@ -17,6 +17,7 @@ import { backfillEmbeddings } from './execAgent/examples.js';
 import { handleTelegramMessage, handleTelegramCallbackQuery, startTelegramPolling, initTelegramBot, setTelegramWebhook } from './telegramBot.js';
 import { loginLockSeconds, recordLoginFailure, clearLoginFailures } from './loginLimiter.js';
 import { enforceCompanyQuota, checkCompanyQuota, PACKAGE_CONFIG } from './quotaService.js';
+import { alertTeam, shortError, startAlertWatchdog } from './alertService.js';
 import { waitForInteractiveIdle, isInteractiveActive, getInteractiveCount, setTriageQueueStateGetter, getQueueMetrics } from './aiScheduler.js';
 import { startMorningBriefingScheduler, sendMorningBriefing, getMorningSchedulerStatus } from './morningScheduler.js';
 import { startWeeklySummaryScheduler, sendWeeklySummary, getWeeklySchedulerStatus } from './weeklyScheduler.js';
@@ -880,6 +881,9 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
 
     res.json({ message: 'Chat ingested successfully and queued for real-time Sift AI classification', triage_queued: true, chat_id: chatId, data });
   } catch (error) {
+    alertTeam(`ingest_500:${req.company.id}`, 'รับแชตไม่สำเร็จ (ingest ตอบ 500)', [
+      `บริษัท: ${req.company.name || req.company.id}`, `แชต: ${id}`, `สาเหตุ: ${shortError(error)}`
+    ]);
     res.status(500).json({ error: error.message });
   }
 });
@@ -1712,6 +1716,9 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Invalid JSON body.' });
   }
   console.error('Unhandled error:', err);
+  if ((err.status || 500) >= 500) {
+    alertTeam(`http_500:${req.path}`, `API ตอบ 500 ที่ ${req.method} ${req.path}`, [`สาเหตุ: ${shortError(err)}`]);
+  }
   return res.status(err.status || 500).json({ error: 'Internal server error.' });
 });
 
@@ -1729,6 +1736,13 @@ export function startServer() {
 
   // 3. Supabase Realtime event listener for instant 0-second detection
   initRealtimeListener();
+
+  // 4. Team alerts: chats stuck in pending, and crashes that escape every handler
+  startAlertWatchdog();
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection:', reason);
+    alertTeam('unhandled_rejection', 'เกิด error ที่ไม่มีใครจัดการในบอต', [`สาเหตุ: ${shortError(reason)}`]);
+  });
 
   return app.listen(PORT, () => {
     console.log(`==================================================`);
