@@ -149,7 +149,8 @@ export async function getYesterdayMetrics(companyId, targetPeriod = null) {
 
     return {
       chatId: c.id,
-      customerName: c.customer_name || `ลูกค้า #${c.customer_id || c.id.substring(0, 8)}`,
+      // Only a real customer name; chat and customer ids stay out of the Telegram briefing
+      customerName: c.customer_name || null,
       priority: (c.priority || 'medium').toLowerCase(),
       priorityBadge: PRIORITY_BADGE[(c.priority || 'medium').toLowerCase()] || c.priority,
       sentiment: c.sentiment || 'ทั่วไป',
@@ -222,8 +223,8 @@ export function formatMorningBriefing(metrics, options = {}) {
   if (highlights.length > 0) {
     msg += `🚨 *เคสสำคัญที่ต้องติดตาม (${highlights.length} เคส):*\n`;
     highlights.forEach((h, idx) => {
-      msg += `*${idx + 1}. [${h.priorityBadge} | ${h.sentimentBadge}]* \`${h.chatId}\` (${h.time})\n`;
-      msg += `   👤 *ลูกค้า:* ${h.customerName}\n`;
+      msg += `*${idx + 1}. [${h.priorityBadge} | ${h.sentimentBadge}]* (${h.time})\n`;
+      if (h.customerName) msg += `   👤 *ลูกค้า:* ${h.customerName}\n`;
       msg += `   🏷️ *หมวดหมู่:* ${h.categories}\n`;
       // ตัด summary ไม่ให้ยาวเกินไปสำหรับมือถือ
       const shortSummary = h.summary.length > 120 ? h.summary.substring(0, 117) + '...' : h.summary;
