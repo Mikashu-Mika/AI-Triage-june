@@ -86,7 +86,7 @@ export function stripLineTimestamps(conversation) {
  * @returns {{ clauses: string[], isSingleParagraph: boolean }}
  */
 export function segmentConversationIntoClauses(conversation) {
-  if (!conversation) return { clauses: [], isSingleParagraph: false };
+  if (!conversation || !conversation.trim()) return { clauses: [], isSingleParagraph: false, customerTurnCount: 0 };
   conversation = stripLineTimestamps(conversation);
 
   // 1. Split by newlines and inline speaker labels (e.g. "ลูกค้า: ... ลูกค้า: ..."), keeping who said each turn.
@@ -107,9 +107,12 @@ export function segmentConversationIntoClauses(conversation) {
 
   // Only the customer's own words can be issues: staff replies ("รบกวนรอสักครู่นะคะ") and
   // attachment placeholders ("[รูปภาพ]", "[สติกเกอร์]") are context, not problems
-  const rawTurns = allTurns
-    .filter(t => !t.isStaff && !/^\[[^\[\]{}"]{1,40}\]$/.test(t.text))
+  const customerTurns = allTurns
+    .filter(t => !t.isStaff && !/^\[[^\[\]{}"]{1,40}\]$/.test(t.text) && !isPlatformEvent(t.text))
     .map(t => t.text);
+  // Bare amounts, usernames, "ครับ", menu taps ("ติดต่อสอบถาม") stay in the conversation as context for the LLM,
+  // but are never an issue of their own
+  const rawTurns = customerTurns.filter(t => !isNoiseClause(t));
 
   const isSingleParagraph = allTurns.length === 1;
   const sentences = [];
@@ -194,7 +197,48 @@ export function segmentConversationIntoClauses(conversation) {
     finalClauses.push(...subParts);
   }
 
-  return { clauses: finalClauses, isSingleParagraph };
+  return { clauses: finalClauses, isSingleParagraph, customerTurnCount: customerTurns.length };
+}
+
+// Lines the chat platform writes by itself (LINE OA friend/block events): not the customer's words
+const PLATFORM_EVENT = /^(ผู้ใช้นี้(เพิ่มคุณเป็นเพื่อนแล้ว|บล็อ[คก]คุณแล้ว|ยกเลิกการบล็อ[คก]คุณแล้ว)|(this user |user )?(has )?(added you as a friend|blocked you|unblocked you))\.?$/i;
+
+export function isPlatformEvent(text) {
+  return PLATFORM_EVENT.test(String(text || '').trim());
+}
+
+/** Removes platform event lines ("ลูกค้า: ผู้ใช้นี้บล็อคคุณแล้ว") so the LLM does not read them as complaints */
+export function stripPlatformEvents(conversation) {
+  return String(conversation || '')
+    .split('\n')
+    .filter(line => !isPlatformEvent(line.replace(/^[^:\n]{1,30}:\s*/, '')))
+    .join('\n');
+}
+
+const POLITE_TAIL = /(ครับผม|ครับ|คับ|ค่ะ|คะ|ค่า|จ้า|จ้ะ|จ่ะ|นะ|ฮะ|พี่)+$/;
+const NOISE_WORDS = /^(ok|okay|โอเค|ค่ะ|ครับ|คับ|คะ|ค่า|จ้า|จ้ะ|พี่|แอด|แอดมิน|ติดต่อสอบถาม|ขอบคุณ|สวัสดี|ฮัลโหล|yes|no)$/i;
+
+/**
+ * True for a customer line that cannot be an issue by itself: a polite particle, a menu tap, an amount,
+ * a phone/account number, a username, a LINE emoticon ("(hopeless)").
+ */
+export function isNoiseClause(text) {
+  const t = String(text || '').trim().replace(/[!?.~…\s]+$/, '');
+  if (!t) return true;
+  const core = t.replace(POLITE_TAIL, '').trim();
+  if (!core || NOISE_WORDS.test(core) || NOISE_WORDS.test(t)) return true;
+  if (/^(\([a-z0-9 _-]{1,20}\)\s*)+$/i.test(core)) return true; // LINE emoticons
+  if (/[ก-ฮ]/.test(core)) return false; // has Thai consonants: real words
+  // No Thai: noise unless it reads as a sentence of at least two latin words ("deposit not received")
+  return (core.match(/[a-z]{2,}/gi) || []).length < 2 || /^[a-z0-9_.@-]+$/i.test(core);
+}
+
+/** Masks phone / bank account numbers in an issue summary, keeping the last 4 digits */
+export function maskLongNumbers(text) {
+  return String(text || '').replace(/\d[\d -]{7,}\d/g, m => {
+    const digits = m.replace(/\D/g, '');
+    return digits.length >= 8 ? `xxx${digits.slice(-4)}` : m;
+  });
 }
 
 /**
@@ -373,7 +417,7 @@ export async function ensureCompleteSentenceCoverage(
       category_id: finalCategoryId,
       priority: finalPriority,
       department: finalDepartment,
-      summary: clause,
+      summary: maskLongNumbers(clause),
       recommended_reply: '',
       source: matchSource,
       issue_type: matchingLlmIssue ? issueType : null
@@ -434,6 +478,46 @@ export async function ensureCompleteSentenceCoverage(
  * @param {{ categories?: any[], trainingExamples?: any[] }} [context] - Pre-loaded company context (fetched when omitted).
  * @returns {Promise<{ triage: any, embedding: number[]|null, issues: any[], primary: { category_id: string, priority: string, department: string }, aiRecommendation: string }>}
  */
+/** Result for a chat with no customer text: 'other', low urgency, a summary that says what is there */
+function noCustomerTextResult(chat, conversation, categories) {
+  const otherId = (categories.find(c => c.id.endsWith(':other') || c.id === 'other') || {}).id || 'other';
+  const hasAttachment = /^[^:\n]{0,30}:?\s*\[[^\[\]{}"]{1,40}\]\s*$/m.test(conversation);
+  const summary = hasAttachment
+    ? 'ลูกค้าส่งรูปภาพหรือไฟล์มาโดยไม่มีข้อความ ต้องเปิดดูในแชตต้นทาง'
+    : 'ไม่มีข้อความจากลูกค้า (มีแค่การแจ้งเตือนของระบบแชต)';
+  const triage = {
+    category_id: otherId,
+    summary,
+    // chats columns are NOT NULL: empty strings / zero, not null
+    sub_category: '',
+    intent: 'inquire',
+    root_cause: '',
+    sentiment: 'ปกติ',
+    urgency: 'low',
+    priority: 'low',
+    department: 'Support',
+    keywords: [],
+    confidence: 100,
+    recommended_reply: '',
+    resolution: '',
+    business_impact: '',
+    business_impact_score: 0,
+    ai_recommendation: hasAttachment ? 'เปิดดูรูปหรือไฟล์ที่ลูกค้าส่งมาในแชตต้นทาง' : '',
+    detected_issues: []
+  };
+  const issues = [{
+    chat_id: chat.id, category_id: otherId, priority: 'low', department: 'Support',
+    summary, recommended_reply: '', issue_type: 'chitchat'
+  }];
+  return {
+    triage,
+    embedding: null,
+    issues,
+    aiRecommendation: triage.ai_recommendation,
+    primary: { category_id: otherId, priority: 'low', department: 'Support' }
+  };
+}
+
 export async function classifyChat(chat, context = {}) {
   if (!chat.conversation) {
     throw new Error(`Chat conversation content is empty`);
@@ -443,8 +527,15 @@ export async function classifyChat(chat, context = {}) {
   const trainingExamples = context.trainingExamples || await getTrainingExamples(chat.company_id);
 
   // 1. Layer 1 clause segmentation + Layer 2 LLM classification
-  const conversation = stripLineTimestamps(chat.conversation);
-  const { clauses: preSegmentedClauses } = segmentConversationIntoClauses(conversation);
+  const conversation = stripPlatformEvents(stripLineTimestamps(chat.conversation));
+  const { clauses: preSegmentedClauses, customerTurnCount } = segmentConversationIntoClauses(conversation);
+
+  // Nothing the customer wrote (only pictures, stickers or platform events): the LLM can only guess here,
+  // and it used to invent problems ("ไม่ได้รับโบนัส" from four pictures), so record it as-is without a call
+  if (customerTurnCount === 0) {
+    return noCustomerTextResult(chat, conversation, categories);
+  }
+
   await waitForInteractiveIdle(`classifyChat (${chat.id}) - LLM`);
   const triage = await generateTriage(conversation, categories, trainingExamples, preSegmentedClauses);
 
@@ -513,6 +604,20 @@ export async function classifyChat(chat, context = {}) {
  * @param {string} chatId - The ID of the chat.
  * @returns {Promise<{ status: string, chatId: string }>}
  */
+
+/**
+ * chats.keywords is a text[] column. Models sometimes return one string ("ฝากเงิน ปิดบริการ")
+ * instead of a list, and Postgres then rejects the whole update ("malformed array literal").
+ */
+export function toKeywordArray(value) {
+  let items;
+  if (Array.isArray(value)) items = value;
+  else if (typeof value === 'string') {
+    items = value.split(/[,;|\n、]+/);
+    if (items.length === 1) items = value.split(/\s+/);
+  } else items = [];
+  return [...new Set(items.map(v => String(v ?? '').trim()).filter(Boolean))].slice(0, 10);
+}
 export async function processSingleChat(chatId) {
   console.log(`Processing single chat ${chatId} in real-time...`);
   try {
@@ -571,7 +676,7 @@ export async function processSingleChat(chatId) {
       sentiment: triage.sentiment,
       urgency: triage.urgency,
       department: primary.department,
-      keywords: triage.keywords,
+      keywords: toKeywordArray(triage.keywords),
       confidence: triage.confidence,
       recommended_reply: triage.recommended_reply,
       resolution: triage.resolution,

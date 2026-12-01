@@ -1,13 +1,42 @@
 // Team alerts for prod problems (ingest errors, failed or stuck triage, AI fallback, quota).
 // Sent as plain text to the Telegram group in TELEGRAM_ALERT_CHAT_ID; without it alerts only go to the log.
 // Alerts never include conversation text: only chat ids, company names, counts and a short error line.
+import fs from 'fs';
 import { supabase } from './supabase.js';
 
 const DEFAULT_COOLDOWN_MIN = Number(process.env.ALERT_COOLDOWN_MIN) || 10;
 const STUCK_MINUTES = Number(process.env.ALERT_STUCK_MINUTES) || 15;
+// When each alert was last sent, kept on disk so a restart (node --watch reloads on every code change)
+// does not send the same alert again inside its cooldown
+const STATE_FILE = process.env.ALERT_STATE_FILE || '.alert-state.json';
+const STATE_MAX_AGE_MS = 48 * 3600e3;
 
 // key -> { lastSentAt, suppressed }
-const sent = new Map();
+const sent = loadSentState();
+
+function loadSentState() {
+  const map = new Map();
+  try {
+    const saved = JSON.parse(fs.readFileSync(STATE_FILE, 'utf8'));
+    const now = Date.now();
+    for (const [key, lastSentAt] of Object.entries(saved || {})) {
+      if (typeof lastSentAt === 'number' && now - lastSentAt < STATE_MAX_AGE_MS) map.set(key, { lastSentAt, suppressed: 0 });
+    }
+  } catch {
+    // no file yet or unreadable: start empty
+  }
+  return map;
+}
+
+function saveSentState() {
+  try {
+    const out = {};
+    for (const [key, entry] of sent) out[key] = entry.lastSentAt;
+    fs.writeFileSync(STATE_FILE, JSON.stringify(out));
+  } catch (e) {
+    console.warn(`⚠️ [Alert] Could not save alert state: ${shortError(e)}`);
+  }
+}
 const companyNames = new Map();
 
 function ictTime(d = new Date()) {
@@ -66,6 +95,7 @@ export async function alertTeam(key, title, lines = [], { cooldownMin = DEFAULT_
     }
     const repeats = entry?.suppressed ?? 0;
     sent.set(key, { lastSentAt: now, suppressed: 0 });
+    saveSentState();
 
     const text = [
       `🚨 Sift AI prod: ${title}`,

@@ -95,20 +95,18 @@ async function scanAndEnqueuePendingChats(isStartup = false) {
 
     if (err1) throw err1;
 
-    // Fast-path: If a chat already has summary, category_id, and chat_issues (AI or human-audited),
-    // it only needs embedding and status='completed' (fast path: <1s instead of 60s LLM re-triage)
+    // status 'pending' always means "analyse (again)": BO's re-analyse button and conversation rewrites set it on
+    // chats that still carry their old result, and that old result must be replaced, not just marked completed.
+    // (processSingleChat itself keeps human-verified results.)
+    // Fast-path only for chats that are already analysed and miss just the embedding (<1s instead of an LLM call).
     const trulyUnprocessed = [];
     for (const chat of (orphaned || [])) {
       const hasIssues = Array.isArray(chat.chat_issues) && chat.chat_issues.length > 0;
-      if (chat.summary && chat.category_id && hasIssues) {
+      if (chat.status !== 'pending' && chat.summary && chat.category_id && hasIssues) {
         if (!chat.embedding) {
           getEmbedding(chat.summary).then(emb => {
-            supabase.from('chats').update({ status: 'completed', embedding: emb }).eq('id', chat.id).then();
-          }).catch(() => {
-            supabase.from('chats').update({ status: 'completed' }).eq('id', chat.id).then();
-          });
-        } else if (chat.status === 'pending') {
-          supabase.from('chats').update({ status: 'completed' }).eq('id', chat.id).then();
+            supabase.from('chats').update({ embedding: emb }).eq('id', chat.id).then();
+          }).catch(() => {});
         }
       } else {
         trulyUnprocessed.push(chat.id);
