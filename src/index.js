@@ -705,7 +705,7 @@ async function caseSplitSupported() {
 
 // The newest case stored for a chat id sent by the chat platform
 async function findLatestCase(companyId, sourceId, split) {
-  const columns = 'id, company_id, conversation, customer_id, status, created_at' + (split ? ', source_offset, last_ingested_at' : '');
+  const columns = 'id, company_id, conversation, customer_id, customer_name, status, created_at' + (split ? ', source_offset, last_ingested_at' : '');
   if (split) {
     const { data, error } = await supabase
       .from('chats')
@@ -748,6 +748,8 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
     // stored name when it differs (placeholder "Guest Customer (...)" or a renamed LINE profile).
     // Missing or empty: the stored name is left alone. Never touches another company's customer.
     const customerName = normalizeCustomerName(req.body.customer_name);
+    // Also kept on the chat row, so the response and the chat list show the name
+    const nameField = customerName ? { customer_name: customerName } : {};
     if (customer_id) {
       const { data: custCheck } = await supabase.from('customers').select('id, name, company_id').eq('id', customer_id).maybeSingle();
       if (!custCheck) {
@@ -785,7 +787,7 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
       ({ data, error } = await supabase
         .from('chats')
         .insert({
-          id, customer_id, conversation: finalConversation, status: 'pending', company_id: req.company.id,
+          id, customer_id, ...nameField, conversation: finalConversation, status: 'pending', company_id: req.company.id,
           ...(split ? { source_id: id, source_offset: 0, last_ingested_at: now } : {})
         })
         .select()
@@ -808,10 +810,10 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
       // (a resend after a timeout or a retry must not re-triage the chat)
       if (sameCase && latest.status === 'completed') {
         let unchanged;
-        if (latest.customer_id !== customer_id) {
+        if (latest.customer_id !== customer_id || (customerName && latest.customer_name !== customerName)) {
           const { data: moved, error: moveErr } = await supabase
             .from('chats')
-            .update({ customer_id })
+            .update({ customer_id, ...nameField })
             .eq('id', latest.id)
             .eq('company_id', req.company.id)
             .select()
@@ -853,6 +855,7 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
           .insert({
             id: chatId,
             customer_id,
+            ...nameField,
             conversation: tail.slice(caseLines.length).join('\n'),
             status: 'pending',
             company_id: req.company.id,
@@ -877,7 +880,7 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
         ({ data, error } = await supabase
           .from('chats')
           .update({
-            customer_id, conversation: caseConversation, status: 'pending',
+            customer_id, ...nameField, conversation: caseConversation, status: 'pending',
             ...(split && changed ? { last_ingested_at: now } : {})
           })
           .eq('id', chatId)

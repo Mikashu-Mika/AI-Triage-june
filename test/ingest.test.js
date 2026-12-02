@@ -223,3 +223,17 @@ test("customer_name never renames another company's customer", async () => {
   await ingest({ id: 'chat-x1', customer_id: 'cust-x', conversation: FIRST, customer_name: 'Someone Else' });
   assert.equal(t.fake.db.tables.customers.find(c => c.id === 'cust-x').name, 'Real Name');
 });
+
+test('customer_name is also saved on the chat and returned in the response', async () => {
+  const res = await ingest({ id: 'chat-nm', customer_id: 'cust-nm', conversation: FIRST, customer_name: 'Somchai J.' });
+  assert.equal(res.body.data.customer_name, 'Somchai J.');
+  assert.equal(chats()[0].customer_name, 'Somchai J.');
+  await waitFor(() => chats()[0]?.status === 'completed');
+
+  const same = await ingest({ id: 'chat-nm', customer_id: 'cust-nm', conversation: FIRST, customer_name: 'Mr. Somchai' });
+  assert.equal(same.body.triage_queued, false, 'a new name alone does not re-triage');
+  assert.equal(same.body.data.customer_name, 'Mr. Somchai');
+
+  const longer = await ingest({ id: 'chat-nm', customer_id: 'cust-nm', conversation: LONGER });
+  assert.equal(longer.body.data.customer_name, 'Mr. Somchai', 'no name sent keeps the saved one');
+});
