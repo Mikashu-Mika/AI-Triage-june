@@ -199,3 +199,27 @@ test('a chat saved before splitting existed (no source columns) can still split'
   assert.equal(res.body.chat_id, 'old-1-part2');
   assert.equal(chats().find(c => c.id === 'old-1').conversation, DAY[0]);
 });
+
+test('customer_name: a new customer gets the name, a placeholder or changed name is updated, empty keeps it', async () => {
+  const customers = () => t.fake.db.tables.customers ?? [];
+  await ingest({ id: 'chat-n1', customer_id: 'cust-n', conversation: FIRST, customer_name: '  Somchai J.\n' });
+  assert.equal(customers().find(c => c.id === 'cust-n').name, 'Somchai J.', 'new customer: trimmed name');
+
+  await ingest({ id: 'chat-g1', customer_id: 'cust-g', conversation: FIRST });
+  assert.equal(customers().find(c => c.id === 'cust-g').name, 'Guest Customer (cust-g)');
+  await ingest({ id: 'chat-g2', customer_id: 'cust-g', conversation: FIRST, customer_name: 'Mr. Somchai' });
+  assert.equal(customers().find(c => c.id === 'cust-g').name, 'Mr. Somchai', 'placeholder replaced');
+
+  await ingest({ id: 'chat-g3', customer_id: 'cust-g', conversation: FIRST, customer_name: '' });
+  await ingest({ id: 'chat-g4', customer_id: 'cust-g', conversation: FIRST });
+  assert.equal(customers().find(c => c.id === 'cust-g').name, 'Mr. Somchai', 'empty or missing keeps the name');
+
+  await ingest({ id: 'chat-g5', customer_id: 'cust-g', conversation: FIRST, customer_name: 'Somchai J.' });
+  assert.equal(customers().find(c => c.id === 'cust-g').name, 'Somchai J.', 'renamed profile is updated');
+});
+
+test("customer_name never renames another company's customer", async () => {
+  t.fake.db.tables.customers = [{ id: 'cust-x', name: 'Real Name', company_id: OTHER.id }];
+  await ingest({ id: 'chat-x1', customer_id: 'cust-x', conversation: FIRST, customer_name: 'Someone Else' });
+  assert.equal(t.fake.db.tables.customers.find(c => c.id === 'cust-x').name, 'Real Name');
+});

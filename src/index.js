@@ -724,6 +724,12 @@ async function findLatestCase(companyId, sourceId, split) {
   return data;
 }
 
+/** customer_name from a chat platform: a trimmed single line of at most 120 characters, or '' */
+function normalizeCustomerName(value) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+
 // REST API: Ingest a new chat session from live chat (Real-time Seam) - Authenticated
 app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res) => {
   const { id, customer_id, conversation } = req.body;
@@ -738,16 +744,25 @@ app.post('/api/chats/ingest', authCompany, enforceCompanyQuota, async (req, res)
     }
 
     // 0. Ensure customer_id exists in 'customers' table to prevent foreign key constraint error!
+    // Optional customer_name (the name on the chat platform): used for a new customer, and replaces the
+    // stored name when it differs (placeholder "Guest Customer (...)" or a renamed LINE profile).
+    // Missing or empty: the stored name is left alone. Never touches another company's customer.
+    const customerName = normalizeCustomerName(req.body.customer_name);
     if (customer_id) {
-      const { data: custCheck } = await supabase.from('customers').select('id').eq('id', customer_id).maybeSingle();
+      const { data: custCheck } = await supabase.from('customers').select('id, name, company_id').eq('id', customer_id).maybeSingle();
       if (!custCheck) {
         await supabase.from('customers').insert({
           id: customer_id,
-          name: `Guest Customer (${customer_id})`,
+          name: customerName || `Guest Customer (${customer_id})`,
           phone: null,
           email: null,
           company_id: req.company.id
         });
+      } else if (customerName && custCheck.name !== customerName &&
+        (!custCheck.company_id || custCheck.company_id === req.company.id)) {
+        const { error: nameErr } = await supabase.from('customers').update({ name: customerName })
+          .eq('id', customer_id).eq('company_id', custCheck.company_id || req.company.id);
+        if (nameErr) console.warn(`⚠️ [Ingest] Could not update the name of customer ${customer_id}: ${nameErr.message}`);
       }
     }
 
