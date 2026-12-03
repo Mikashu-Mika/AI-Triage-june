@@ -339,6 +339,8 @@ function calculateTextSimilarity(str1, str2) {
  * splits any compound LLM issue that bundled multiple clauses of different categories,
  * and never overwrites a single issue summary with the entire multi-sentence paragraph.
  */
+const QUESTION_WORDS = /[?？]|ไหม|มั้ย|มั๊ย|มัย|ไหน|อะไร|ยังไง|อย่างไร|เมื่อไ[หร]|กี่|ทำไม|หรือเปล่า|หรือยัง|ป่าว|เปล่า|รึยัง|ได้ป่ะ|ปะ$|ไง$|สอบถาม|ขอทราบ|อยากทราบ|อยากรู้/;
+
 export async function ensureCompleteSentenceCoverage(
   conversation,
   detectedIssues,
@@ -357,6 +359,9 @@ export async function ensureCompleteSentenceCoverage(
   const otherCatId = otherCatObj ? otherCatObj.id : 'other';
 
   const resolvedClauseIssues = [];
+  // The latest clause read as a real problem: a later clause the LLM did not list (long chats run past what it
+  // returns) is usually the customer repeating or following up on it, not a new problem
+  let lastProblem = null;
 
   for (const clause of clauses) {
     const clauseLower = clause.toLowerCase();
@@ -374,7 +379,10 @@ export async function ensureCompleteSentenceCoverage(
       const s = (iss.summary || '').toLowerCase().trim();
       return s && spannedCount(s) > 1 && s.includes(clauseLower);
     });
-    const matchingLlmIssue = singleClauseLlmIssue || groupedLlmIssue;
+    let matchingLlmIssue = singleClauseLlmIssue || groupedLlmIssue;
+    // An answer to staff ("ไม่ได้เว้นวรรค") after a problem is part of that problem, even when the LLM called it
+    // a question: without a question word it is not one
+    if (matchingLlmIssue?.issue_type === 'question' && lastProblem && !QUESTION_WORDS.test(clause)) matchingLlmIssue = null;
     const issueType = matchingLlmIssue?.issue_type || null;
 
     const semanticMatch = await classifySentenceSemantic(clause, categories, otherCatId);
@@ -406,11 +414,19 @@ export async function ensureCompleteSentenceCoverage(
       }
       finalPriority = matchingLlmIssue.priority || matchingLlmIssue.urgency || defaultPriority;
       finalDepartment = matchingLlmIssue.department || defaultDepartment || 'Support';
+    } else if (lastProblem && semanticMatch.similarity < 0.78) {
+      finalCategoryId = lastProblem.category_id;
+      finalPriority = lastProblem.priority;
+      finalDepartment = lastProblem.department;
+      matchSource = 'Follows the previous problem';
     } else {
       const isOther = finalCategoryId === otherCatId || finalCategoryId.endsWith(':other');
       finalPriority = isOther ? 'low' : defaultPriority;
       finalDepartment = 'Support';
     }
+    const isProblem = issueType !== 'question' && issueType !== 'chitchat' &&
+      finalCategoryId !== otherCatId && !finalCategoryId.endsWith(':other');
+    if (isProblem) lastProblem = { category_id: finalCategoryId, priority: finalPriority, department: finalDepartment };
 
     resolvedClauseIssues.push({
       chat_id: chatId,

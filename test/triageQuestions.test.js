@@ -73,3 +73,37 @@ test('an LLM result without issue_type (older prompt) behaves as before', async 
 
   assert.equal(out[0].category_id, 'co:game', 'old rule: the vector may override an LLM "other"');
 });
+
+test('lines the LLM did not list after a problem (a long chat) join that problem, not a vector guess', async () => {
+  const conversation = 'ลูกค้า: ถอนเงินไม่เข้าบัญชีเลยค่ะ\nลูกค้า: ไม่ต้องมี@นำหน้าใช่ไหม\nลูกค้า: รอมาสองชั่วโมงแล้วก็ยังไม่ได้\nลูกค้า: ทำตามที่แนะนำทุกขั้นตอนแล้ว';
+  const out = await run(conversation, [
+    issue('ถอนเงินไม่เข้าบัญชีเลยค่ะ', 'co:deposit_withdrawal', 'high', 'problem'),
+    issue('ไม่ต้องมี@นำหน้าใช่ไหม', 'co:other', 'low', 'question'),
+  ]);
+
+  assert.deepEqual(out.map(i => [i.category_id, i.priority]), [
+    ['co:deposit_withdrawal', 'high'],
+    ['co:other', 'low'],
+  ]);
+  assert.match(out[0].summary, /ทำตามที่แนะนำทุกขั้นตอนแล้ว$/);
+});
+
+test('a line the LLM did not list, with no problem before it, still gets the vector category', async () => {
+  const out = await run('ลูกค้า: เปิดเกมแล้วจอค้างค่ะ', []);
+
+  assert.deepEqual(out.map(i => i.category_id), ['co:game']);
+});
+
+test('an answer the LLM called a question joins the problem before it; a real question stays on its own', async () => {
+  const conversation = 'ลูกค้า: ถอนเงินไม่เข้าบัญชีเลยค่ะ\nลูกค้า: ไม่ได้เว้นวรรคค่ะ\nลูกค้า: ต้องรอกี่นาทีคะ';
+  const out = await run(conversation, [
+    issue('ถอนเงินไม่เข้าบัญชีเลยค่ะ', 'co:deposit_withdrawal', 'high', 'problem'),
+    issue('ไม่ได้เว้นวรรคค่ะ', 'co:other', 'low', 'question'),
+    issue('ต้องรอกี่นาทีคะ', 'co:other', 'low', 'question'),
+  ]);
+
+  assert.deepEqual(out.map(i => [i.category_id, i.summary]), [
+    ['co:deposit_withdrawal', 'ถอนเงินไม่เข้าบัญชีเลยค่ะ ไม่ได้เว้นวรรคค่ะ'],
+    ['co:other', 'ต้องรอกี่นาทีคะ'],
+  ]);
+});

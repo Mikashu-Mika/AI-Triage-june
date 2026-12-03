@@ -16,6 +16,13 @@ const CF_TRIAGE_TIMEOUT_MS = parseInt(process.env.CLOUDFLARE_TRIAGE_TIMEOUT_MS |
 const CF_TRIAGE_BACKOFF_MS = parseInt(process.env.CLOUDFLARE_TRIAGE_BACKOFF_MS || String(10 * 60 * 1000), 10);
 const triageOllamaFallback = () => process.env.TRIAGE_OLLAMA_FALLBACK !== 'false';
 
+// A suggested reply must never ask the customer for a password, PIN or OTP; some models ignore the prompt rule
+const ASKS_FOR_SECRET = /(แจ้ง|ส่ง|บอก|ขอ|ระบุ|พิมพ์|กรอก|ให้|send|share|provide|tell|give|enter)[^\n]{0,40}(รหัสผ่าน|พาสเวิร์ด|password|otp|\bpin\b)/i;
+export const SAFE_LOGIN_REPLY = 'ขออภัยในความไม่สะดวกค่ะ รบกวนแจ้งยูสเซอร์และส่งภาพหน้าจอที่พบปัญหามา เจ้าหน้าที่จะตรวจสอบให้ค่ะ';
+export function guardReplySecrets(reply) {
+  return ASKS_FOR_SECRET.test(String(reply || '')) ? SAFE_LOGIN_REPLY : reply;
+}
+
 /**
  * How long to skip Cloudflare after a failed triage call. The free daily allocation (429, code 4006)
  * resets at 00:00 UTC, so retrying before then only fails again; other errors retry after CF_TRIAGE_BACKOFF_MS.
@@ -201,7 +208,7 @@ RULES
 7. Top-level "category_id", "priority" and "urgency" describe the most severe real problem; if the chat has no real problem use "other" with priority "low".
 8. "problem_summary" is the customer's own statement (verbatim or lightly trimmed), not a paraphrase of the whole chat.
 9. Customers type fast on a phone: read misspellings, slang and missing spaces by what they mean, never as an unknown word. Common ones: "ฟาก"/"ผาก" = ฝาก, "ถอนตัง"/"เติมตัง"/"ตัง" = เงิน, "เติม" = ฝาก/เติมเงิน, "เครดิต" = ยอดเงินในบัญชี, "คับ"/"ครัฟ"/"ค่ะะ" = ครับ/ค่ะ, "ยุส"/"ยูส" = username, "บช." = บัญชี, "ล้อก"/"ล็อค" = ล็อก, "เข้า" (money) = ได้รับเงินแล้ว, "ไม่เข้า" = ยังไม่ได้รับเงิน. "ฟาก100" is a deposit of 100, not an unclear message. A line that is only an amount (e.g. "700 ครับ") is the amount of the deposit or withdrawal the chat is about.
-10. Only state what the chat says. In summary, root_cause, recommended_reply and ai_recommendation never invent facts that are not in the conversation: no times or opening hours, no amounts, no system status (closed, under maintenance, delayed bank), no claim that something was already done ("เติมเครดิตให้แล้ว", "แก้ไขเรียบร้อย"), no policy or condition. root_cause is a possible cause for staff to check and must read as a possibility ("อาจ…", "ควรตรวจสอบ…"). recommended_reply acknowledges the problem and says staff will check, or asks for the information that is missing (e.g. username, amount, transfer slip, time of the transaction); it never promises a result and never describes what staff or the system did or saw (never "ได้ตรวจสอบให้แล้ว", "ระบบแจ้งว่า…", "พบปัญหา…", "ทันที"). Good: "ขออภัยในความไม่สะดวกค่ะ รบกวนแจ้งยูสเซอร์และส่งสลิปการโอนมา เจ้าหน้าที่จะตรวจสอบให้ค่ะ".
+10. Only state what the chat says. In summary, root_cause, recommended_reply and ai_recommendation never invent facts that are not in the conversation: no times or opening hours, no amounts, no system status (closed, under maintenance, delayed bank), no claim that something was already done ("เติมเครดิตให้แล้ว", "แก้ไขเรียบร้อย"), no policy or condition. root_cause is a possible cause for staff to check and must read as a possibility ("อาจ…", "ควรตรวจสอบ…"). recommended_reply acknowledges the problem and says staff will check, or asks for the information that is missing (e.g. username, amount, transfer slip, time of the transaction); it never asks for a password, PIN, OTP or any secret (ask for the username, a screenshot or the transfer slip instead), never promises a result and never describes what staff or the system did or saw (never "ได้ตรวจสอบให้แล้ว", "ระบบแจ้งว่า…", "พบปัญหา…", "ทันที"). Good: "ขออภัยในความไม่สะดวกค่ะ รบกวนแจ้งยูสเซอร์และส่งสลิปการโอนมา เจ้าหน้าที่จะตรวจสอบให้ค่ะ".
 
 OUTPUT KEYS
 category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verify|promotion|report_issue|complain|inquire|follow_up), root_cause (Thai, a possible cause for staff to check, phrased as a possibility), sentiment (โกรธ|ไม่พอใจ|สับสน|สงสัย|ชมเชย|ปกติ), urgency, priority (low|medium|high|urgent), department (Finance|Support|Developer|Marketing|Admin|Head Admin|VIP), summary (1 Thai sentence), keywords (2-4 Thai words), confidence (0-100), recommended_reply (1 polite Thai sentence, no invented facts), resolution (Solved|Pending|Escalated|Rejected|Duplicate), business_impact (Revenue Risk|Customer Risk|None), business_impact_score (0-100), ai_recommendation (Thai, actionable for support), detected_issues: [{ issue_no, problem_summary, issue_type (problem|question|chitchat), category_id, urgency, department }].
@@ -464,7 +471,7 @@ category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verif
       ...issue,
       summary: issue.summary ? sanitizeChinese(issue.summary) : issue.summary,
       problem_summary: issue.problem_summary ? sanitizeChinese(issue.problem_summary) : issue.problem_summary,
-      recommended_reply: issue.recommended_reply ? sanitizeChinese(issue.recommended_reply) : issue.recommended_reply,
+      recommended_reply: issue.recommended_reply ? guardReplySecrets(sanitizeChinese(issue.recommended_reply)) : issue.recommended_reply,
       root_cause: issue.root_cause ? sanitizeChinese(issue.root_cause) : issue.root_cause,
       ai_recommendation: issue.ai_recommendation ? sanitizeChinese(issue.ai_recommendation) : issue.ai_recommendation,
     }));
@@ -493,7 +500,7 @@ category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verif
       department: result.department || 'Support',
       keywords: result.keywords || [],
       confidence: typeof result.confidence === 'number' ? result.confidence : 80.0,
-      recommended_reply: sanitizeChinese(result.recommended_reply || 'สวัสดีค่ะ ทีมงานกำลังอยู่ระหว่างตรวจสอบความผิดพลาดของระบบ รบกวนรอสักครู่ค่ะ'),
+      recommended_reply: guardReplySecrets(sanitizeChinese(result.recommended_reply || 'สวัสดีค่ะ ทีมงานกำลังอยู่ระหว่างตรวจสอบความผิดพลาดของระบบ รบกวนรอสักครู่ค่ะ')),
       resolution: result.resolution || 'Pending',
       business_impact: result.business_impact || 'None',
       business_impact_score: typeof result.business_impact_score === 'number' ? result.business_impact_score : 0.0,
