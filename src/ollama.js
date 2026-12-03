@@ -23,6 +23,21 @@ export function guardReplySecrets(reply) {
   return ASKS_FOR_SECRET.test(String(reply || '')) ? SAFE_LOGIN_REPLY : reply;
 }
 
+// A suggested reply must not claim something staff or the system did, answer what only staff can answer
+// (whether an amount or action is allowed), promise a time, or promise game recommendations
+const REPLY_CLAIMS = [
+  /(ได้|ทำการ)(ตรวจสอบ|แก้ไข|ดำเนินการ|เติม|คืน|ปรับ|รีเซ็ต|อัปเดต)\S{0,25}(แล้ว|เรียบร้อย)/,
+  /เรียบร้อยแล้ว|ระบบแจ้งว่า|ตรวจสอบพบ|พบว่า/,
+  /สามารถ(ฝาก|ถอน|โอน|เติม|รับ|ใช้|เล่น)[^\n]{0,30}ได้/,
+  /ทันที|ภายใน\s?\d+\s?(นาที|ชั่วโมง|วัน)/,
+  /ทีเด็ด|สูตร|เกม\S{0,6}แตก/,
+];
+export const SAFE_CHECK_REPLY = 'ขออภัยในความไม่สะดวกค่ะ เจ้าหน้าที่จะตรวจสอบและแจ้งกลับให้ค่ะ';
+export function guardReplyClaims(reply) {
+  const text = String(reply || '');
+  return REPLY_CLAIMS.some(re => re.test(text)) ? SAFE_CHECK_REPLY : reply;
+}
+
 /**
  * How long to skip Cloudflare after a failed triage call. The free daily allocation (429, code 4006)
  * resets at 00:00 UTC, so retrying before then only fails again; other errors retry after CF_TRIAGE_BACKOFF_MS.
@@ -195,11 +210,11 @@ ${categoriesPromptList || '- "other": เรื่องอื่นๆ (สอ�
 ${examplesPrompt}
 RULES
 1. Split the chat into atomic customer statements (use PRE-SEGMENTED CLAUSES when given). Every statement must appear in exactly one "detected_issues" item.
-2. One issue item = one category. If a sentence joins symptoms of different categories (e.g. with "และ", "แต่", "ทั้งที่", "แถม"), split it into separate items. Statements of the same category may be merged into one item.
+2. One issue item = one category. If a sentence joins symptoms of different categories (e.g. with "และ", "แต่", "ทั้งที่", "แถม"), split it into separate items. Statements of the same category may be merged into one item. When a statement names a cause and the symptom it leads to (e.g. "ลืมรหัสผ่าน เข้าไม่ได้"), choose the category whose description names the cause (ลืมรหัสผ่าน), not the one that names the symptom (เข้าไม่ได้).
 3. Never create an item from a bare noun phrase without a problem predicate (e.g. "การส่งอีเมลยืนยัน"); keep it with the statement it belongs to.
 4. Give every item an "issue_type":
    - "problem": the customer reports something that failed, is missing, is wrong or is unfair (money not received, cannot log in, page stuck, complaint).
-   - "question": the customer only asks for information or how to do something, without reporting a failure (e.g. how long a withdrawal takes, opening hours, which game pays, what new members get, whether a bonus needs turnover). Decide by what the customer says, not by the topic: a question about withdrawals is still a "question". Use the "other" category with urgency "low".
+   - "question": the customer only asks for information or how to do something, without reporting a failure (e.g. how long a withdrawal takes, opening hours, which game pays, what new members get, whether a bonus needs turnover). Decide by what the customer says, not by the topic: a question about withdrawals is still a "question". Use the "other" category with urgency "low", unless a category's description says customers ask that kind of question (e.g. it says "ถามว่า…" or "ขอให้แนะนำ…"): then use that category, still with urgency "low".
    - "chitchat": greetings, thanks, a test message, or context with no request. Use the "other" category with urgency "low".
    A sentence that both asks and reports a failure is a "problem".
    Read each short statement together with the statements before it: "โหลดไม่ไป" right after a stuck-page complaint is the same stuck page.
@@ -208,7 +223,7 @@ RULES
 7. Top-level "category_id", "priority" and "urgency" describe the most severe real problem; if the chat has no real problem use "other" with priority "low".
 8. "problem_summary" is the customer's own statement (verbatim or lightly trimmed), not a paraphrase of the whole chat.
 9. Customers type fast on a phone: read misspellings, slang and missing spaces by what they mean, never as an unknown word. Common ones: "ฟาก"/"ผาก" = ฝาก, "ถอนตัง"/"เติมตัง"/"ตัง" = เงิน, "เติม" = ฝาก/เติมเงิน, "เครดิต" = ยอดเงินในบัญชี, "คับ"/"ครัฟ"/"ค่ะะ" = ครับ/ค่ะ, "ยุส"/"ยูส" = username, "บช." = บัญชี, "ล้อก"/"ล็อค" = ล็อก, "เข้า" (money) = ได้รับเงินแล้ว, "ไม่เข้า" = ยังไม่ได้รับเงิน. "ฟาก100" is a deposit of 100, not an unclear message. A line that is only an amount (e.g. "700 ครับ") is the amount of the deposit or withdrawal the chat is about.
-10. Only state what the chat says. In summary, root_cause, recommended_reply and ai_recommendation never invent facts that are not in the conversation: no times or opening hours, no amounts, no system status (closed, under maintenance, delayed bank), no claim that something was already done ("เติมเครดิตให้แล้ว", "แก้ไขเรียบร้อย"), no policy or condition. root_cause is a possible cause for staff to check and must read as a possibility ("อาจ…", "ควรตรวจสอบ…"). recommended_reply acknowledges the problem and says staff will check, or asks for the information that is missing (e.g. username, amount, transfer slip, time of the transaction); it never asks for a password, PIN, OTP or any secret (ask for the username, a screenshot or the transfer slip instead), never promises a result and never describes what staff or the system did or saw (never "ได้ตรวจสอบให้แล้ว", "ระบบแจ้งว่า…", "พบปัญหา…", "ทันที"). Good: "ขออภัยในความไม่สะดวกค่ะ รบกวนแจ้งยูสเซอร์และส่งสลิปการโอนมา เจ้าหน้าที่จะตรวจสอบให้ค่ะ".
+10. Only state what the chat says. In summary, root_cause, recommended_reply and ai_recommendation never invent facts that are not in the conversation: no times or opening hours, no amounts, no system status (closed, under maintenance, delayed bank), no claim that something was already done ("เติมเครดิตให้แล้ว", "แก้ไขเรียบร้อย"), no policy or condition. root_cause is a possible cause for staff to check and must read as a possibility ("อาจ…", "ควรตรวจสอบ…"). recommended_reply acknowledges the problem and says staff will check, or asks for the information that is missing and fits the problems in the chat (e.g. username, amount, transfer slip or time of the transaction for a money problem; username or a screenshot for a login, password or website problem; never a transfer slip for a problem that is not about money, never an IP address or technical details); it never asks for a password, PIN, OTP or any secret (ask for the username, a screenshot or the transfer slip instead), never answers a question the conversation does not answer (whether an amount or action is allowed, which game to play, rules, times): it says staff will check and answer; it never promises a result and never describes what staff or the system did or saw (never "ได้ตรวจสอบให้แล้ว", "ระบบแจ้งว่า…", "พบปัญหา…", "ทันที"). Good: "ขออภัยในความไม่สะดวกค่ะ รบกวนแจ้งยูสเซอร์และส่งสลิปการโอนมา เจ้าหน้าที่จะตรวจสอบให้ค่ะ".
 
 OUTPUT KEYS
 category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verify|promotion|report_issue|complain|inquire|follow_up), root_cause (Thai, a possible cause for staff to check, phrased as a possibility), sentiment (โกรธ|ไม่พอใจ|สับสน|สงสัย|ชมเชย|ปกติ), urgency, priority (low|medium|high|urgent), department (Finance|Support|Developer|Marketing|Admin|Head Admin|VIP), summary (1 Thai sentence), keywords (2-4 Thai words), confidence (0-100), recommended_reply (1 polite Thai sentence, no invented facts), resolution (Solved|Pending|Escalated|Rejected|Duplicate), business_impact (Revenue Risk|Customer Risk|None), business_impact_score (0-100), ai_recommendation (Thai, actionable for support), detected_issues: [{ issue_no, problem_summary, issue_type (problem|question|chitchat), category_id, urgency, department }].
@@ -471,7 +486,7 @@ category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verif
       ...issue,
       summary: issue.summary ? sanitizeChinese(issue.summary) : issue.summary,
       problem_summary: issue.problem_summary ? sanitizeChinese(issue.problem_summary) : issue.problem_summary,
-      recommended_reply: issue.recommended_reply ? guardReplySecrets(sanitizeChinese(issue.recommended_reply)) : issue.recommended_reply,
+      recommended_reply: issue.recommended_reply ? guardReplyClaims(guardReplySecrets(sanitizeChinese(issue.recommended_reply))) : issue.recommended_reply,
       root_cause: issue.root_cause ? sanitizeChinese(issue.root_cause) : issue.root_cause,
       ai_recommendation: issue.ai_recommendation ? sanitizeChinese(issue.ai_recommendation) : issue.ai_recommendation,
     }));
@@ -500,7 +515,7 @@ category_id, sub_category (Thai), intent (refund|withdraw|deposit|register|verif
       department: result.department || 'Support',
       keywords: result.keywords || [],
       confidence: typeof result.confidence === 'number' ? result.confidence : 80.0,
-      recommended_reply: guardReplySecrets(sanitizeChinese(result.recommended_reply || 'สวัสดีค่ะ ทีมงานกำลังอยู่ระหว่างตรวจสอบความผิดพลาดของระบบ รบกวนรอสักครู่ค่ะ')),
+      recommended_reply: guardReplyClaims(guardReplySecrets(sanitizeChinese(result.recommended_reply || 'สวัสดีค่ะ ทีมงานกำลังอยู่ระหว่างตรวจสอบความผิดพลาดของระบบ รบกวนรอสักครู่ค่ะ'))),
       resolution: result.resolution || 'Pending',
       business_impact: result.business_impact || 'None',
       business_impact_score: typeof result.business_impact_score === 'number' ? result.business_impact_score : 0.0,

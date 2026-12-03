@@ -107,3 +107,17 @@ test('an answer the LLM called a question joins the problem before it; a real qu
     ['co:other', 'ต้องรอกี่นาทีคะ'],
   ]);
 });
+
+test('a question keeps a category made for that kind of question; other questions still go to other', async () => {
+  const cats = [...CATS, { id: 'co:tips', name: 'ขอคำแนะนำ', description: 'ลูกค้าขอให้แนะนำเกม ถามว่าเกมไหนเล่นสนุก' }];
+  const conversation = 'ลูกค้า: แนะนำเกมสนุกๆ หน่อยค่ะ\nลูกค้า: ถอนใช้เวลากี่นาทีคะ';
+  const out = await ensureCompleteSentenceCoverage(conversation, [
+    issue('แนะนำเกมสนุกๆ หน่อยค่ะ', 'co:tips', 'medium', 'question'),
+    issue('ถอนใช้เวลากี่นาทีคะ', 'co:deposit_withdrawal', 'medium', 'question'),
+  ], cats, 'chat-1', 'medium', 'Support');
+
+  assert.deepEqual(out.map(i => [i.category_id, i.priority]), [
+    ['co:tips', 'low'],
+    ['co:other', 'low'],
+  ]);
+});

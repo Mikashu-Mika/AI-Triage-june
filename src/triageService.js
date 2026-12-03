@@ -341,6 +341,13 @@ function calculateTextSimilarity(str1, str2) {
  */
 const QUESTION_WORDS = /[?？]|ไหม|มั้ย|มั๊ย|มัย|ไหน|อะไร|ยังไง|อย่างไร|เมื่อไ[หร]|กี่|ทำไม|หรือเปล่า|หรือยัง|ป่าว|เปล่า|รึยัง|ได้ป่ะ|ปะ$|ไง$|สอบถาม|ขอทราบ|อยากทราบ|อยากรู้/;
 
+// A category made for a kind of customer question: its description says customers ask it
+const QUESTION_CATEGORY = /ถาม|ขอให้แนะนำ/;
+export function categoryTakesQuestions(category) {
+  if (!category || category.id.endsWith(':other') || category.id === 'other') return false;
+  return QUESTION_CATEGORY.test(category.description || '');
+}
+
 export async function ensureCompleteSentenceCoverage(
   conversation,
   detectedIssues,
@@ -394,8 +401,11 @@ export async function ensureCompleteSentenceCoverage(
 
     if (matchingLlmIssue && (issueType === 'question' || issueType === 'chitchat')) {
       // The LLM read this as a question or small talk, not a failure: it is recorded under the company's
-      // 'other' category with low urgency whatever its topic, and the vector match may not turn it into a problem
-      finalCategoryId = otherCatId;
+      // 'other' category with low urgency whatever its topic, and the vector match may not turn it into a problem.
+      // The one exception: a question the LLM put in a category made for that kind of question (its description
+      // says customers ask it, e.g. "ขอทีเด็ด/แนะนำเกม") keeps that category, still with low urgency
+      const llmCategory = categories.find(c => c.id === normalizeCategoryId(matchingLlmIssue.category_id, categories));
+      finalCategoryId = issueType === 'question' && categoryTakesQuestions(llmCategory) ? llmCategory.id : otherCatId;
       finalPriority = 'low';
       finalDepartment = matchingLlmIssue.department || 'Support';
       matchSource = `LLM ${issueType}`;
