@@ -494,6 +494,35 @@ export async function ensureCompleteSentenceCoverage(
  * @param {{ categories?: any[], trainingExamples?: any[] }} [context] - Pre-loaded company context (fetched when omitted).
  * @returns {Promise<{ triage: any, embedding: number[]|null, issues: any[], primary: { category_id: string, priority: string, department: string }, aiRecommendation: string }>}
  */
+const CATEGORY_EMBEDDING_RETRY_MS = 10 * 60 * 1000;
+const categoryEmbeddingRetryAt = new Map(); // category id -> epoch ms before which a failed embedding is not retried
+
+/**
+ * A category added or edited in the Back Office has no embedding (the Back Office clears it when the name or
+ * description changes), so the vector layer cannot match it. Compute it from the description, save it once and
+ * use it in this run. A failure is retried after 10 minutes; the chat is still classified without it.
+ * @param {any[]} categories - mutated: each saved embedding is set on its category
+ */
+export async function fillMissingCategoryEmbeddings(categories, now = Date.now()) {
+  for (const cat of categories || []) {
+    const text = (cat.description || cat.name || '').trim();
+    if (cat.embedding || !cat.id || !text || (categoryEmbeddingRetryAt.get(cat.id) || 0) > now) continue;
+    const vector = await getEmbedding(text);
+    if (!Array.isArray(vector) || vector.length === 0) {
+      categoryEmbeddingRetryAt.set(cat.id, now + CATEGORY_EMBEDDING_RETRY_MS);
+      continue;
+    }
+    const { error } = await supabase.from('categories').update({ embedding: vector }).eq('id', cat.id);
+    if (error) {
+      console.warn(`⚠️ [Categories] Could not save the embedding of ${cat.id}: ${error.message}`);
+      categoryEmbeddingRetryAt.set(cat.id, now + CATEGORY_EMBEDDING_RETRY_MS);
+      continue;
+    }
+    cat.embedding = vector;
+    console.log(`🧭 [Categories] Embedding saved for new or edited category ${cat.id}`);
+  }
+}
+
 /** Result for a chat with no customer text: 'other', low urgency, a summary that says what is there */
 function noCustomerTextResult(chat, conversation, categories) {
   const otherId = (categories.find(c => c.id.endsWith(':other') || c.id === 'other') || {}).id || 'other';
@@ -540,6 +569,7 @@ export async function classifyChat(chat, context = {}) {
   }
 
   const categories = context.categories || await getCategories(chat.company_id);
+  await fillMissingCategoryEmbeddings(categories);
   const trainingExamples = context.trainingExamples || await getTrainingExamples(chat.company_id);
 
   // 1. Layer 1 clause segmentation + Layer 2 LLM classification
